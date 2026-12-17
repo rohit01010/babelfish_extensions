@@ -1,0 +1,72 @@
+name: 'Check planner statistics (BABEL-7407 CI test only)'
+inputs:
+  pg_new_dir:
+    description: "Install directory of the running server"
+    required: true
+  pg_user:
+    description: "PG role to connect with"
+    required: false
+    default: "jdbc_user"
+  label:
+    description: "Label for the summary"
+    required: true
+  analyze:
+    description: "Run ANALYZE before checking"
+    required: false
+    default: "false"
+  fail_on_slow:
+    description: "Fail when sp_columns_managed takes over 120 s or errors"
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Check statistics (${{ inputs.label }})
+      run: |
+        export PATH=/opt/mssql-tools/bin:$PATH
+        export PGPASSWORD=12345678
+        PSQL="$HOME/${{ inputs.pg_new_dir }}/bin/psql -X -h localhost -d babelfish_db -U ${{ inputs.pg_user }}"
+        OUT="$GITHUB_STEP_SUMMARY"
+        {
+          echo "### Stats check: ${{ inputs.label }}"
+        } >> "$OUT"
+
+        if [[ "${{ inputs.analyze }}" == "true" ]]; then
+          s=$(date +%s)
+          $PSQL -v ON_ERROR_STOP=1 -c "ANALYZE;"
+          echo "ANALYZE took $(( $(date +%s) - s )) s" | tee -a "$OUT"
+        fi
+
+        echo '--- catalog statistics state ---'
+        $PSQL -v ON_ERROR_STOP=1 -c "
+          SELECT c.relname,
+                 c.reltuples::bigint AS reltuples_in_pg_class,
+                 (SELECT count(*) FROM pg_stats s WHERE s.schemaname = 'pg_catalog' AND s.tablename = c.relname) AS stat_columns,
+                 pg_stat_get_last_analyze_time(c.oid) AS last_analyze,
+                 pg_stat_get_last_autoanalyze_time(c.oid) AS last_autoanalyze
+          FROM pg_class c
+          WHERE c.oid IN ('pg_catalog.pg_class'::regclass, 'pg_catalog.pg_attribute'::regclass, 'pg_catalog.pg_depend'::regclass);" | tee -a "$OUT"
+        $PSQL -At -c "SELECT 'pg_class actual rows: ' || count(*) FROM pg_class;" | tee -a "$OUT"
+        $PSQL -At -c "SELECT 'pg_attribute actual rows: ' || count(*) FROM pg_attribute;" | tee -a "$OUT"
+        $PSQL -At -c "SELECT 'pg_statistic rows: ' || count(*) FROM pg_statistic;" | tee -a "$OUT"
+
+        echo '--- timed call: sys.sp_columns_managed ---'
+        s=$(date +%s)
+        timeout 300 sqlcmd -S localhost -U jdbc_user -P 12345678 -d master -b \
+          -Q "EXEC sys.sp_columns_managed 'master','dbo','sysdatabases','name'" > /tmp/spcm.out 2>&1
+        rc=$?
+        secs=$(( $(date +%s) - s ))
+        tail -n 5 /tmp/spcm.out
+        echo "sp_columns_managed: rc=$rc secs=$secs (rc 124 = timed out at 300 s)" | tee -a "$OUT"
+
+        if [[ $rc -eq 124 ]]; then
+          echo 'Cancelling the leftover backend'
+          $PSQL -At -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'babelfish_db' AND state = 'active' AND pid <> pg_backend_pid();"
+        fi
+
+        if [[ "${{ inputs.fail_on_slow }}" == "true" ]] && { [[ $rc -ne 0 ]] || [[ $secs -gt 120 ]]; }; then
+          echo "::error::sp_columns_managed is slow or failed after ANALYZE (rc=$rc secs=$secs)"
+          exit 1
+        fi
+      shell: bash

@@ -1,10 +1,9 @@
 name: pg_dump/restore Test Framework
 on:
+  workflow_dispatch:
   push:
     branches:
-      - BABEL_*_DEV
-      - BABEL_*_STABLE
-  pull_request:
+      - BABEL-7407-ci-test
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

@@ -1,10 +1,9 @@
 name: Major Version Upgrade Tests for empty database
 on:
+  workflow_dispatch:
   push:
     branches:
-      - BABEL_*_DEV
-      - BABEL_*_STABLE
-  pull_request:
+      - BABEL-7407-ci-test
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -217,6 +216,25 @@ jobs:
           && steps.check-babelfish-inconsistency.outcome == 'success'
         uses: ./.github/composite-actions/run-pg-upgrade
 
+      # BABEL-7407 CI test: stats state and sp_columns_managed time before and after ANALYZE
+      - name: Stats check before ANALYZE
+        if: always() && steps.run-pg_upgrade.outcome == 'success'
+        uses: ./.github/composite-actions/check-stats
+        with:
+          pg_new_dir: ${{ env.NEW_INSTALL_DIR }}
+          pg_user: runner
+          label: "major upgrade, before ANALYZE"
+
+      - name: Stats check after ANALYZE
+        if: always() && steps.run-pg_upgrade.outcome == 'success'
+        uses: ./.github/composite-actions/check-stats
+        with:
+          pg_new_dir: ${{ env.NEW_INSTALL_DIR }}
+          pg_user: runner
+          label: "major upgrade, after ANALYZE"
+          analyze: 'true'
+          fail_on_slow: 'true'
+
       - name: Disable TDS fault injection tests in release mode
         id: disable-fault-injection
         if: |
@@ -230,17 +248,18 @@ jobs:
           echo 'ignore#!#tds_faultinjection' >> jdbc_schedule
           echo jdbc_schedule
 
-      - name: Run JDBC Tests
-        id: jdbc
-        timeout-minutes: 60
-        if: always() && steps.run-pg_upgrade.outcome == 'success'
-        run: |
-          export PATH=~/${{env.NEW_INSTALL_DIR}}/bin:$PATH
-          export PG_SRC=~/work/babelfish_extensions/postgresql_modified_for_babelfish
-          cd test/JDBC/
-          # temporarily ignore test BABEL-2086
-          echo 'ignore#!#BABEL-2086' >> jdbc_schedule
-          mvn -B -ntp test
+      # BABEL-7407 CI test: verify and cleanup tests disabled to save time
+      # - name: Run JDBC Tests
+      #   id: jdbc
+      #   timeout-minutes: 60
+      #   if: always() && steps.run-pg_upgrade.outcome == 'success'
+      #   run: |
+      #     export PATH=~/${{env.NEW_INSTALL_DIR}}/bin:$PATH
+      #     export PG_SRC=~/work/babelfish_extensions/postgresql_modified_for_babelfish
+      #     cd test/JDBC/
+      #     # temporarily ignore test BABEL-2086
+      #     echo 'ignore#!#BABEL-2086' >> jdbc_schedule
+      #     mvn -B -ntp test
      
       - name: Upload Postgres log
         if: always() && steps.jdbc.outcome == 'failure'

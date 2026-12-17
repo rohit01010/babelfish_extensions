@@ -350,12 +350,30 @@ runs:
       if: always()
       uses: ./.github/composite-actions/save-ccache
 
-    - name: Run Verify Tests
+    # BABEL-7407 CI test: stats state and sp_columns_managed time before and after ANALYZE
+    - name: Stats check before ANALYZE
       if: always() && steps.run-pg_dump-restore.outcome == 'success' && inputs.is_final_ver == 'true'
-      uses: ./.github/composite-actions/run-verify-tests
+      uses: ./.github/composite-actions/check-stats
       with:
-        is_final_ver: ${{ inputs.is_final_ver }}
         pg_new_dir: ${{ inputs.pg_new_dir }}
-        migration_mode: ${{ inputs.migration_mode }}
-        extension_branch: ${{ inputs.extension_branch }}
-        dump_restore: 'true'
+        label: "dump/restore, before ANALYZE"
+
+    - name: Stats check after ANALYZE
+      if: always() && steps.run-pg_dump-restore.outcome == 'success' && inputs.is_final_ver == 'true'
+      uses: ./.github/composite-actions/check-stats
+      with:
+        pg_new_dir: ${{ inputs.pg_new_dir }}
+        label: "dump/restore, after ANALYZE"
+        analyze: 'true'
+        fail_on_slow: 'true'
+
+    # BABEL-7407 CI test: verify and cleanup tests disabled to save time
+    # - name: Run Verify Tests
+    #   if: always() && steps.run-pg_dump-restore.outcome == 'success' && inputs.is_final_ver == 'true'
+    #   uses: ./.github/composite-actions/run-verify-tests
+    #   with:
+    #     is_final_ver: ${{ inputs.is_final_ver }}
+    #     pg_new_dir: ${{ inputs.pg_new_dir }}
+    #     migration_mode: ${{ inputs.migration_mode }}
+    #     extension_branch: ${{ inputs.extension_branch }}
+    #     dump_restore: 'true'
