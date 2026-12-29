@@ -343,9 +343,11 @@ runs:
         echo 'Database restore complete.'
         rm -rf ~/upgrade/dump
 
-        # The restored database has stale planner statistics, so refresh them before any test runs.
-        echo 'Running ANALYZE on babelfish_db...'
-        sudo PGPASSWORD=12345678 ~/${{ inputs.pg_new_dir }}/bin/psql -v ON_ERROR_STOP=1 -h localhost -d babelfish_db -U jdbc_user -c "ANALYZE;"
+        # Refresh the statistics on the final version before the verify tests run.
+        if [[ '${{ inputs.is_final_ver }}' == 'true' ]]; then
+          echo 'Running ANALYZE on babelfish_db...'
+          sudo PGPASSWORD=12345678 ~/${{ inputs.pg_new_dir }}/bin/psql -v ON_ERROR_STOP=1 -h localhost -d babelfish_db -U jdbc_user -c "ANALYZE;"
+        fi
 
         sqlcmd -S localhost -U jdbc_user -P 12345678 -Q "SELECT @@version GO"
       shell: bash

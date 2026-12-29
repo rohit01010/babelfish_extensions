@@ -64,6 +64,7 @@ runs:
         pg_old_dir: ${{ inputs.pg_old_dir }}
         pg_new_dir: ${{ inputs.pg_new_dir }}
         server_collation_name: ${{ inputs.server_collation_name }}
+        is_final_ver: ${{ inputs.is_final_ver }}
 
     - name: Run Verify Tests
       if: always() && steps.run-pg_upgrade.outcome == 'success' && inputs.is_final_ver == 'true'
