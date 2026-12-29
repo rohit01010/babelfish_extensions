@@ -26,16 +26,34 @@ runs:
       run: |
         export PATH=/opt/mssql-tools/bin:$PATH
         export PGPASSWORD=12345678
-        PSQL="$HOME/${{ inputs.pg_new_dir }}/bin/psql -X -h localhost -d babelfish_db -U ${{ inputs.pg_user }}"
+        # runner is trusted on the local socket only; jdbc_user logs in over TCP with a password
+        if [[ "${{ inputs.pg_user }}" == "runner" ]]; then
+          PSQL="$HOME/${{ inputs.pg_new_dir }}/bin/psql -X -d babelfish_db -U runner"
+        else
+          PSQL="$HOME/${{ inputs.pg_new_dir }}/bin/psql -X -h localhost -d babelfish_db -U ${{ inputs.pg_user }}"
+        fi
         OUT="$GITHUB_STEP_SUMMARY"
         {
           echo "### Stats check: ${{ inputs.label }}"
         } >> "$OUT"
 
         if [[ "${{ inputs.analyze }}" == "true" ]]; then
+          echo '--- per-table ANALYZE, failures only ---' | tee -a "$OUT"
           s=$(date +%s)
-          $PSQL -v ON_ERROR_STOP=1 -c "ANALYZE;"
-          echo "ANALYZE took $(( $(date +%s) - s )) s" | tee -a "$OUT"
+          $PSQL -At -c "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','m','p') ORDER BY 1;" > /tmp/analyze_tables.txt
+          fails=0
+          while IFS= read -r t; do
+            if ! err=$($PSQL -v ON_ERROR_STOP=1 -q -c "ANALYZE $t;" 2>&1); then
+              fails=$((fails + 1))
+              echo "FAILED: $t :: $err" | tee -a "$OUT"
+              $PSQL -At -c "SELECT 'columns: ' || string_agg(format('%s %s%s', a.attname, format_type(a.atttypid, a.atttypmod), CASE a.attgenerated WHEN 'v' THEN ' (virtual generated)' WHEN 's' THEN ' (stored generated)' ELSE '' END), ', ' ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = '$t'::regclass AND a.attnum > 0 AND NOT a.attisdropped;" | tee -a "$OUT" || true
+              $PSQL -At -c "SELECT 'index: ' || pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid = '$t'::regclass;" | tee -a "$OUT" || true
+              $PSQL -At -c "SELECT 'ext stats: ' || pg_get_statisticsobjdef(oid) FROM pg_statistic_ext WHERE stxrelid = '$t'::regclass;" | tee -a "$OUT" || true
+            fi
+          done < /tmp/analyze_tables.txt
+          echo "tables: $(wc -l < /tmp/analyze_tables.txt), failed: $fails, took $(( $(date +%s) - s )) s" | tee -a "$OUT"
+          echo '--- plain ANALYZE; ---' | tee -a "$OUT"
+          $PSQL -c "ANALYZE;" 2>&1 | tail -3 | tee -a "$OUT" || true
         fi
 
         echo '--- catalog statistics state ---'
