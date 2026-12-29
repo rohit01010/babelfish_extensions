@@ -345,8 +345,24 @@ runs:
 
         # Refresh the statistics on the final version before the verify tests run.
         if [[ '${{ inputs.is_final_ver }}' == 'true' ]]; then
-          echo 'Running ANALYZE on babelfish_db...'
-          sudo PGPASSWORD=12345678 ~/${{ inputs.pg_new_dir }}/bin/psql -v ON_ERROR_STOP=1 -h localhost -d babelfish_db -U jdbc_user -c "ANALYZE;"
+          # BABEL-7407 debug only: find every table whose ANALYZE fails, and why.
+          P="sudo PGPASSWORD=12345678 $HOME/${{ inputs.pg_new_dir }}/bin/psql -X -h localhost -d babelfish_db -U jdbc_user"
+          $P -At -c "SELECT c.oid::regclass::text FROM pg_class c WHERE c.relkind IN ('r','m','p') ORDER BY 1;" > /tmp/an_tables.txt
+          echo "tables to analyze: $(wc -l < /tmp/an_tables.txt)"
+          fails=0
+          while IFS= read -r t; do
+            if ! out=$($P -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -c "ANALYZE VERBOSE $t;" 2>&1); then
+              fails=$((fails + 1))
+              echo "===== FAILED: $t"
+              echo "$out" | grep -v "^INFO:\|^DETAIL:  [0-9]" | head -20
+              $P -c "SELECT a.attnum, a.attname, format_type(a.atttypid, a.atttypmod) AS type, a.attgenerated AS gen, pg_get_expr(d.adbin, d.adrelid) AS default_or_expr FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = '$t'::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY 1;" || true
+              $P -At -c "SELECT 'index: ' || pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid = '$t'::regclass;" || true
+              $P -At -c "SELECT 'ext stats: ' || pg_get_statisticsobjdef(oid) FROM pg_statistic_ext WHERE stxrelid = '$t'::regclass;" || true
+              $P -At -c "SELECT 'rows: ' || count(*) FROM $t;" || true
+            fi
+          done < /tmp/an_tables.txt
+          echo "ANALYZE failures: $fails"
+          [[ $fails -eq 0 ]]
         fi
 
         sqlcmd -S localhost -U jdbc_user -P 12345678 -Q "SELECT @@version GO"
